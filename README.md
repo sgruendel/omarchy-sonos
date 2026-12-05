@@ -3,7 +3,7 @@
 [![build](https://github.com/sgruendel/omarchy-sonos/actions/workflows/build.yaml/badge.svg)](https://github.com/sgruendel/omarchy-sonos/actions/workflows/build.yaml)
 [![Coverage](https://img.shields.io/badge/Coverage-84.1%25-brightgreen)](https://github.com/sgruendel/omarchy-sonos/actions/workflows/build.yaml)
 
-An Omarchy Quattro bar plugin with a dependency-free Go backend. Control local
+An Omarchy bar plugin with a dependency-free Go backend. Control local
 Sonos speakers and see Radio Paradise artwork, listener scores, your rating,
 and song comments. Sign in with your RP account to submit ratings from 1 to 10.
 
@@ -14,9 +14,9 @@ this plugin does not run a second RP player.
 
 ## Build and install
 
-Requires Go 1.27+, Bash, an Omarchy Quattro shell with its plugin API, and Sonos
-speakers reachable on your LAN. The backend has no Go module dependencies,
-Python packages, Sonos cloud credentials, or runtime downloads. staticcheck and
+Requires Go 1.27+, Bash, Omarchy 4.6 or later, and Sonos speakers reachable on
+your LAN. The backend has no Go module dependencies, Python packages, Sonos
+cloud credentials, or runtime downloads. staticcheck and
 govulncheck are pinned in `go.mod` as development tools and are not compiled
 into the backend.
 The full `make check` suite also needs Qt 6 Quick Test (`qmltestrunner`) and
@@ -34,9 +34,10 @@ make check
 ```
 
 The installer builds and validates a staged plugin, backs up an existing local
-installation, copies it to `~/.config/omarchy/plugins/sgruendel.sonos`, and
-enables the widget. `XDG_CONFIG_HOME` is honored. Installation is a separate
-step: building and testing the checkout do not change your desktop.
+installation, copies it to `~/.config/omarchy/plugins/sgruendel.sonos`, reloads
+the shell's plugins so a reinstall runs the new widget and backend, and enables
+the widget. `XDG_CONFIG_HOME` is honored. Installation is a separate step:
+building and testing the checkout do not change your desktop.
 
 For a distributable plugin folder, run `make stage`. Its Go binary is built for
 the current OS/architecture; rebuild for other machines. The source checkout's
