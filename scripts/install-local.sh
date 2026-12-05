@@ -22,7 +22,10 @@ if ! mv "$staged" "$target"; then
   exit 1
 fi
 trap - EXIT
-omarchy-shell shell rescanPlugins
+# Omarchy 4.6+ loads replaced plugin code only on reloadPlugins; its
+# rescanPlugins just adds new plugins. 4.5 lacks reloadPlugins but its
+# rescanPlugins performs the full reload.
+omarchy-shell shell reloadPlugins >/dev/null 2>&1 || omarchy-shell shell rescanPlugins
 sleep 2s
 omarchy plugin enable "$plugin_id"
 echo "Installed Sonos Paradise at $target"
