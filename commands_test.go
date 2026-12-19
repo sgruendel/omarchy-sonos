@@ -70,6 +70,58 @@ func TestMixOverrideRequiresSelectedRoom(t *testing.T) {
 	}
 }
 
+func TestFailedPreferenceSaveKeepsCurrentRoomAndMix(t *testing.T) {
+	a, _, _, _ := fixture(t)
+	room := a.Snapshot.Rooms[0]
+	room.UID, room.URL = "RINCON_B", "http://192.168.1.4:1400"
+	a.Snapshot.Rooms = append(a.Snapshot.Rooms, room)
+	if err := a.setMixOverride(1); err != nil {
+		t.Fatal(err)
+	}
+	a.StatePath = t.TempDir() // A file cannot replace an existing directory.
+	playlistTime := time.Now()
+	a.lastPlaylist = playlistTime
+	for _, cmd := range []Command{
+		{Op: OpSelectRoom, Room: room.UID},
+		{Op: OpRPChannel, Channel: new(2)},
+		{Op: OpRPChannel, Channel: new(-1)},
+	} {
+		if err := a.Execute(t.Context(), cmd); err == nil {
+			t.Fatalf("%s succeeded despite a failed save", cmd.Op)
+		}
+		if a.State.Selected != "RINCON_A" || a.State.Channels["RINCON_A"] != 1 ||
+			a.lastPlaylist != playlistTime {
+			t.Fatalf("failed %s changed preferences or invalidated the playlist: %+v", cmd.Op, a.State)
+		}
+	}
+	a.Sonos.HTTP.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Hostname() != "192.168.1.3" {
+			t.Errorf("volume targeted %s after failed room change", r.URL.Hostname())
+		}
+		return response("<Response/>"), nil
+	})
+	if err := a.Execute(t.Context(), Command{Op: OpSetVolume, Volume: new(25)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInvalidSpeakerVolumePreventsAdjustment(t *testing.T) {
+	for _, value := range []string{"", "unknown", "12.5", "9223372036854775808"} {
+		t.Run(value, func(t *testing.T) {
+			a, _, _, _ := fixture(t)
+			a.Sonos.HTTP.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+				if !strings.Contains(r.Header.Get("SOAPACTION"), "#GetVolume") {
+					t.Errorf("unexpected request after malformed volume: %s", r.Header.Get("SOAPACTION"))
+				}
+				return response("<Response><CurrentVolume>" + value + "</CurrentVolume></Response>"), nil
+			})
+			if err := a.Execute(t.Context(), Command{Op: OpAdjustVolume, Delta: new(5)}); err == nil {
+				t.Fatal("invalid volume accepted")
+			}
+		})
+	}
+}
+
 func TestExplicitZeroAndFalseCommands(t *testing.T) {
 	a, _, _, _ := fixture(t)
 	var actions []string

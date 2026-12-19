@@ -1,6 +1,7 @@
 package sonos
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -9,7 +10,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -104,6 +107,46 @@ func TestTopologyDescribesMembersConcurrently(t *testing.T) {
 			t.Fatalf("room %d = %+v, want UID %s with its own name, coordinator and URL", i, room, want)
 		}
 	}
+}
+
+func TestTopologyBoundsDescriptionsAndStopsOnCancellation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := New()
+		c.HTTP.Timeout = 0
+		var started atomic.Int32
+		c.HTTP.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Method == http.MethodGet {
+				started.Add(1)
+				<-r.Context().Done()
+				return nil, r.Context().Err()
+			}
+			members := strings.Repeat(`<ZoneGroupMember Location="http://speaker/description"/>`, maxConcurrentDescribes+5)
+			state := "<State><ZoneGroups><ZoneGroup>" + members + "</ZoneGroup></ZoneGroups></State>"
+			body := "<ZoneGroupState>" + escape(state) + "</ZoneGroupState>"
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})
+		speaker := Speaker{URL: "http://speaker", Services: map[string]Service{
+			"ZoneGroupTopology": {Type: "urn:ZoneGroupTopology:1", Control: "/topology"},
+		}}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			_, err := c.Topology(ctx, speaker)
+			done <- err
+		}()
+		synctest.Wait()
+		if got := started.Load(); got != maxConcurrentDescribes {
+			t.Fatalf("started %d descriptions, want %d", got, maxConcurrentDescribes)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled topology returned %v", err)
+		}
+		if got := started.Load(); got != maxConcurrentDescribes {
+			t.Fatalf("started more descriptions after cancellation: %d", got)
+		}
+	})
 }
 
 func TestSOAPTopologyPlaybackAndControls(t *testing.T) {

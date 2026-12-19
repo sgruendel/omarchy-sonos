@@ -146,7 +146,7 @@ func TestJSONProtocolAndCredentialPrivacy(t *testing.T) {
 	a, submissions, _, _ := fixture(t)
 	var out bytes.Buffer
 	commands := strings.NewReader("{broken}\n" + `{"id":"next","op":"next"}` + "\n" + `{"id":"volume","op":"setVolume","volume":101}` + "\n" + `{"id":"duplicate","op":"rpRate","room":"RINCON_A","songId":42,"rating":1,"rating":10}` + "\n")
-	if err := a.Run(t.Context(), commands, &out, false); err != nil {
+	if err := a.Run(t.Context(), io.NopCloser(commands), &out, false); err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(out.String(), "private-secret") {
@@ -217,6 +217,25 @@ func TestCommentsAppendAndResetOnSongChange(t *testing.T) {
 	a.Refresh(t.Context(), false)
 	if a.Snapshot.RP.Song.ID != 43 || len(a.Snapshot.RP.Comments.Items) != 1 {
 		t.Fatal("comments did not reset on song transition")
+	}
+}
+
+func TestCommentsReloadAfterPlaylistRecovers(t *testing.T) {
+	a, _, _, _ := fixture(t)
+	base := a.RP.HTTP.Transport
+	a.RP.HTTP.Transport = transportFunc(func(*http.Request) (*http.Response, error) {
+		return response("broken-json"), nil
+	})
+	a.lastPlaylist = time.Time{}
+	a.Refresh(t.Context(), false)
+	if a.Snapshot.RP.Song != nil || len(a.Snapshot.RP.Comments.Items) != 0 {
+		t.Fatal("playlist failure retained song or comments")
+	}
+	a.RP.HTTP.Transport = base
+	a.lastPlaylist = time.Time{}
+	a.Refresh(t.Context(), false)
+	if song := a.Snapshot.RP.Song; song == nil || song.ID != 42 || len(a.Snapshot.RP.Comments.Items) != 1 {
+		t.Fatalf("comments did not recover with the song: %+v", a.Snapshot.RP)
 	}
 }
 

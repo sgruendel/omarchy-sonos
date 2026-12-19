@@ -30,7 +30,7 @@ func TestRestoredSpeakerStatePreservesPreferencesAndRepairsPermissions(t *testin
 			if a.State.Selected != want.Selected || !slices.Equal(a.State.Hosts, want.Hosts) || a.State.Channels["RINCON_A"] != 2 || a.startupWarning != "" {
 				t.Fatalf("restored preferences were lost: %+v, warning %q", a.State, a.startupWarning)
 			}
-			if err := a.save(); err != nil {
+			if err := a.save(a.State); err != nil {
 				t.Fatal(err)
 			}
 			info, err := os.Stat(path)

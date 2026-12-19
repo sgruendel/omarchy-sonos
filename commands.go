@@ -31,7 +31,7 @@ func (c Command) validate() error {
 		if c.Channel == nil {
 			return errors.New("channel is required")
 		}
-		if _, ok := rp.Channels[*c.Channel]; !ok && *c.Channel != rp.NoChannel {
+		if _, ok := rp.ChannelName(*c.Channel); !ok && *c.Channel != rp.NoChannel {
 			return errors.New("invalid RP mix")
 		}
 	case OpRPRate:
@@ -92,9 +92,13 @@ func (a *App) selectRoom(uid string) error {
 	if !slices.ContainsFunc(a.Snapshot.Rooms, func(s sonos.Speaker) bool { return s.UID == uid }) {
 		return errors.New("unknown room")
 	}
-	a.State.Selected = uid
+	next := a.State
+	next.Selected = uid
+	if err := a.save(next); err != nil {
+		return err
+	}
 	a.lastPlaylist = time.Time{}
-	return a.save()
+	return nil
 }
 
 func (a *App) rpLogin(ctx context.Context, username, password string) error {
@@ -122,13 +126,17 @@ func (a *App) setMixOverride(channel int) error {
 	if a.State.Selected == "" {
 		return errors.New("select a Sonos room first")
 	}
+	next := cloneState(a.State)
 	if channel == rp.NoChannel {
-		delete(a.State.Channels, a.State.Selected)
+		delete(next.Channels, next.Selected)
 	} else {
-		a.State.Channels[a.State.Selected] = channel
+		next.Channels[next.Selected] = channel
+	}
+	if err := a.save(next); err != nil {
+		return err
 	}
 	a.lastPlaylist = time.Time{}
-	return a.save()
+	return nil
 }
 
 // rate submits a rating only if room and song still match what the speaker
@@ -140,7 +148,8 @@ func (a *App) rate(ctx context.Context, room string, songID int64, rating int) e
 	a.lastPlaylist = time.Time{}
 	a.Refresh(ctx, true)
 	current := a.Snapshot.RP
-	if room != a.State.Selected || a.Snapshot.Status != StatusReady || !current.CanRate || current.Song == nil || current.Song.ID != songID {
+	if room != a.State.Selected || a.Snapshot.Status != StatusReady ||
+		!current.CanRate || current.Song == nil || current.Song.ID != songID {
 		return errors.New("song changed or cannot be identified; refresh before rating")
 	}
 	// Metadata/comments requests can take seconds. Check the speaker again immediately
@@ -150,7 +159,13 @@ func (a *App) rate(ctx context.Context, room string, songID int64, rating int) e
 		return err
 	}
 	latest, err := a.Sonos.Playback(ctx, coordinator)
-	if err != nil || latest.State != sonos.StatePlaying || latest.URI != a.Snapshot.Playback.URI || latest.TrackURI != a.Snapshot.Playback.TrackURI || !rp.Matches(*current.Song, latest.Title, latest.Artist, latest.StreamContent) {
+	if err != nil {
+		return fmt.Errorf("recheck playback before rating: %w", err)
+	}
+	previous := a.Snapshot.Playback
+	if latest.State != sonos.StatePlaying ||
+		latest.URI != previous.URI || latest.TrackURI != previous.TrackURI ||
+		!rp.Matches(*current.Song, latest.Title, latest.Artist, latest.StreamContent) {
 		return errors.New("song changed before rating; try again")
 	}
 	if err := a.RP.Rate(ctx, songID, rating); err != nil {

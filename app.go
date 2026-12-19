@@ -79,7 +79,6 @@ type App struct {
 	lastPlaylist    time.Time
 	playlistChannel int
 	playlist        []rp.Song
-	commentsSong    int64
 	lastComments    time.Time
 	ratings         map[int64]int
 	startupWarning  string
@@ -129,25 +128,32 @@ func newApp(dir string, hosts []string) (*App, error) {
 	}
 	return a, nil
 }
-func (a *App) save() error {
-	if err := storage.Save(a.StatePath, a.State); err != nil {
-		return err
+
+// save commits a preference change only after state.json has been replaced.
+func (a *App) save(next State) error {
+	if err := storage.Save(a.StatePath, next); err != nil {
+		return fmt.Errorf("could not save speaker state: %w", err)
 	}
-	a.persisted = cloneState(a.State)
+	a.State = next
+	a.persisted = cloneState(next)
 	return nil
 }
 
 // saveIfChanged skips the write and fsync when State already matches
 // state.json, as it does after most periodic discoveries.
 func (a *App) saveIfChanged() error {
-	if a.State.Selected == a.persisted.Selected && slices.Equal(a.State.Hosts, a.persisted.Hosts) && maps.Equal(a.State.Channels, a.persisted.Channels) {
+	if a.State.Selected == a.persisted.Selected &&
+		slices.Equal(a.State.Hosts, a.persisted.Hosts) &&
+		maps.Equal(a.State.Channels, a.persisted.Channels) {
 		return nil
 	}
-	return a.save()
+	return a.save(a.State)
 }
+
 func cloneState(s State) State {
 	return State{Selected: s.Selected, Hosts: slices.Clone(s.Hosts), Channels: maps.Clone(s.Channels)}
 }
+
 func (a *App) discover(ctx context.Context) error {
 	a.lastDiscovery = time.Now()
 	var locations []string
@@ -175,8 +181,9 @@ func (a *App) discover(ctx context.Context) error {
 	if !slices.ContainsFunc(rooms, func(s sonos.Speaker) bool { return s.UID == a.State.Selected }) {
 		a.State.Selected = rooms[0].UID
 	}
-	return a.saveIfChanged()
+	return nil
 }
+
 func (a *App) targets() (sonos.Speaker, sonos.Speaker, error) {
 	var room sonos.Speaker
 	for _, s := range a.Snapshot.Rooms {
@@ -206,6 +213,9 @@ func (a *App) Refresh(ctx context.Context, force bool) {
 		if err := a.discover(ctx); err != nil {
 			a.Snapshot.Rooms = []sonos.Speaker{}
 			a.Snapshot.Status = StatusOffline
+			a.Snapshot.Error = err.Error()
+		} else if err := a.saveIfChanged(); err != nil {
+			// A failed cache write doesn't affect speaker connectivity.
 			a.Snapshot.Error = err.Error()
 		}
 	}
@@ -255,7 +265,7 @@ func (a *App) refreshRP(ctx context.Context) {
 	next := emptyRP()
 	next.Detected = detected
 	next.Channel = channel
-	next.ChannelName = rp.Channels[channel]
+	next.ChannelName, _ = rp.ChannelName(channel)
 	next.Override = override
 	defer func() { a.Snapshot.RP = next }()
 	if !detected {
@@ -292,22 +302,20 @@ func (a *App) refreshRP(ctx context.Context) {
 		next.CommentsError = rp.ErrCommentsAuth.Error()
 		return
 	}
-	if a.commentsSong != song.ID {
-		a.commentsSong = song.ID
-		a.lastComments = time.Time{}
-	}
-	if a.Snapshot.RP.Song != nil && a.Snapshot.RP.Song.ID == song.ID {
+	// The snapshot owns the cached page. A lost match also loses that page.
+	if a.Snapshot.RP.Song != nil && a.Snapshot.RP.Song.ID == song.ID && !a.lastComments.IsZero() {
 		next.Comments = a.Snapshot.RP.Comments
 		next.CommentsError = a.Snapshot.RP.CommentsError
-	}
-	if time.Since(a.lastComments) > 2*time.Minute {
-		a.lastComments = time.Now()
-		page, err := a.RP.Comments(ctx, song.ID, 0)
-		if err != nil {
-			next.CommentsError = err.Error()
-		} else {
-			next.Comments = page
-			next.CommentsError = ""
+		if time.Since(a.lastComments) <= 2*time.Minute {
+			return
 		}
 	}
+	a.lastComments = time.Now()
+	page, err := a.RP.Comments(ctx, song.ID, 0)
+	if err != nil {
+		next.CommentsError = err.Error()
+		return
+	}
+	next.Comments = page
+	next.CommentsError = ""
 }

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -171,7 +172,24 @@ func str(v any) string {
 	}
 	return fmt.Sprint(v)
 }
-func num(v any) float64 { n, _ := strconv.ParseFloat(str(v), 64); return n }
+
+// Missing or malformed optional metadata uses the snapshot's zero defaults.
+func optionalInt(v any) int {
+	n, err := strconv.Atoi(str(v))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func listenerRating(v any) float64 {
+	n, err := strconv.ParseFloat(str(v), 64)
+	if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
+		return 0
+	}
+	return n
+}
+
 func first(m map[string]any, keys ...string) string {
 	for _, k := range keys {
 		if s := str(m[k]); s != "" {
@@ -208,7 +226,7 @@ func coverURL(cover, base string) string {
 	return u.String()
 }
 func (c *Client) Playlist(ctx context.Context, channel int) ([]Song, error) {
-	if _, ok := Channels[channel]; !ok {
+	if _, ok := ChannelName(channel); !ok {
 		return nil, errors.New("select the Radio Paradise mix")
 	}
 	var result struct {
@@ -220,22 +238,26 @@ func (c *Client) Playlist(ctx context.Context, channel int) ([]Song, error) {
 	}
 	songs := make([]Song, 0, len(result.Songs))
 	for _, raw := range result.Songs {
+		id, err := strconv.ParseInt(str(raw["song_id"]), 10, 64)
+		if err != nil || id <= 0 {
+			continue // Never match or rate a track without an exact song ID.
+		}
 		rating := 0
 		if c.Authenticated() {
-			rating = int(num(raw["user_rating"]))
+			rating = optionalInt(raw["user_rating"])
 			if raw["user_rating"] == nil {
-				rating = int(num(raw["rating"]))
+				rating = optionalInt(raw["rating"])
 			}
 		}
 		songs = append(songs, Song{
-			ID:             int64(num(raw["song_id"])),
+			ID:             id,
 			Title:          html.UnescapeString(str(raw["title"])),
 			Artist:         html.UnescapeString(str(raw["artist"])),
 			Album:          html.UnescapeString(str(raw["album"])),
 			Year:           str(raw["year"]),
 			Cover:          coverURL(first(raw, "cover_large", "cover", "cover_med"), result.ImageBase),
-			ListenerRating: num(raw["listener_rating"]),
-			RatingsCount:   int(num(raw["ratings_num"])),
+			ListenerRating: listenerRating(raw["listener_rating"]),
+			RatingsCount:   optionalInt(raw["ratings_num"]),
 			UserRating:     rating,
 		})
 	}
@@ -290,14 +312,27 @@ func (c *Client) Comments(ctx context.Context, songID int64, offset int) (Commen
 		More   bool             `json:"more_comments"`
 		Offset any              `json:"more_offset"`
 	}
-	if err := c.request(ctx, "/siteapi.php", url.Values{"file": {"comments::list"}, "song_id": {strconv.FormatInt(songID, 10)}, "comments_num": {"20"}, "order": {"newest"}, "comments_offset": {strconv.Itoa(offset)}}, &raw); err != nil {
+	params := url.Values{
+		"file":            {"comments::list"},
+		"song_id":         {strconv.FormatInt(songID, 10)},
+		"comments_num":    {"20"},
+		"order":           {"newest"},
+		"comments_offset": {strconv.Itoa(offset)},
+	}
+	if err := c.request(ctx, "/siteapi.php", params, &raw); err != nil {
 		return page, err
 	}
-	page.Total = int(num(raw.Total))
+	page.Total = optionalInt(raw.Total)
 	page.More = raw.More
-	page.Offset = int(num(raw.Offset))
+	page.Offset = optionalInt(raw.Offset)
 	for _, r := range raw.Items {
-		page.Items = append(page.Items, Comment{Username: str(r["username"]), Posted: PlainText(str(r["posted_time"])), Message: PlainText(str(r["message"])), Upvotes: int(num(r["upvotes"])), Downvotes: int(num(r["downvotes"]))})
+		page.Items = append(page.Items, Comment{
+			Username:  str(r["username"]),
+			Posted:    PlainText(str(r["posted_time"])),
+			Message:   PlainText(str(r["message"])),
+			Upvotes:   optionalInt(r["upvotes"]),
+			Downvotes: optionalInt(r["downvotes"]),
+		})
 	}
 	if page.More && page.Offset <= offset {
 		page.Offset = offset + len(page.Items)

@@ -45,8 +45,11 @@ type Command struct {
 	Password string `json:"password"`
 }
 
-// Run serializes all commands and snapshots; EOF terminates the owned backend process.
-func (a *App) Run(ctx context.Context, in io.Reader, out io.Writer, once bool) error {
+// Run serializes commands and snapshots until EOF or cancellation. It owns in
+// and closes it on return to interrupt a pending read. Inherited blocking stdin
+// may only unblock at process exit, so main must not wait for the scanner.
+func (a *App) Run(ctx context.Context, in io.ReadCloser, out io.Writer, once bool) error {
+	defer in.Close()
 	enc := jsontext.NewEncoder(out)
 	emit := func() error { return json.MarshalEncode(enc, a.Snapshot) }
 	refresh := func(force bool) {
@@ -69,6 +72,9 @@ func (a *App) Run(ctx context.Context, in io.Reader, out io.Writer, once bool) e
 		err  error
 	}
 	lines := make(chan input, 16)
+	// A failed output write can also end Run while the input queue is full.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	go func() {
 		defer close(lines)
 		scanner := bufio.NewScanner(in)

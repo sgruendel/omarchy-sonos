@@ -288,12 +288,16 @@ func (c *Client) Topology(ctx context.Context, s Speaker) ([]Speaker, error) {
 	described := make([]bool, len(members))
 	slots := make(chan struct{}, maxConcurrentDescribes)
 	var workers sync.WaitGroup
+launch:
 	for i := range members {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			break launch
+		}
 		workers.Go(func() {
-			select {
-			case slots <- struct{}{}:
-				defer func() { <-slots }()
-			case <-ctx.Done():
+			defer func() { <-slots }()
+			if ctx.Err() != nil {
 				return
 			}
 			sp, err := c.Describe(ctx, locations[i])
@@ -306,6 +310,9 @@ func (c *Client) Topology(ctx context.Context, s Speaker) ([]Speaker, error) {
 		})
 	}
 	workers.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var out []Speaker
 	incomplete := false
 	for i, sp := range members {
@@ -400,8 +407,11 @@ func (c *Client) Volume(ctx context.Context, s Speaker) (int, bool, error) {
 	if err != nil {
 		return 0, false, err
 	}
+	volume, err := strconv.Atoi(v["CurrentVolume"])
+	if err != nil {
+		return 0, false, errors.New("Sonos returned an invalid volume")
+	}
 	m, err := c.Call(ctx, s, "RenderingControl", "GetMute", args)
-	volume, _ := strconv.Atoi(v["CurrentVolume"])
 	return volume, m["CurrentMute"] == "1", err
 }
 func (c *Client) SetVolume(ctx context.Context, s Speaker, volume int) error {

@@ -9,11 +9,6 @@ import (
 	"unicode"
 )
 
-// NoChannel means no RP mix: not identified, or no per-room override ("Automatic").
-const NoChannel = -1
-
-var Channels = map[int]string{0: "Main Mix", 1: "Mellow Mix", 2: "RockIt!", 3: "The Globe", 5: "Beyond", 42: "Serenity", 945: "KFAT"}
-
 // Detect recognizes RP stream hosts or RP station labels. It reports whether
 // the stream is RP and, if the mix is known, its channel; otherwise NoChannel.
 func Detect(uri, station string) (detected bool, channel int) {
@@ -37,15 +32,25 @@ func Detect(uri, station string) (detected bool, channel int) {
 			host = strings.ToLower(u.Hostname())
 		}
 	}
-	isRP := host == "radioparadise.com" || strings.HasSuffix(host, ".radioparadise.com") || host == "radioparadise.stream" || strings.HasSuffix(host, ".radioparadise.stream") || strings.Contains(label, "radio paradise") || strings.Contains(label, "radioparadise")
-	if !isRP {
+	rpHost := host == "radioparadise.com" || strings.HasSuffix(host, ".radioparadise.com") ||
+		host == "radioparadise.stream" || strings.HasSuffix(host, ".radioparadise.stream")
+	rpStation := strings.Contains(label, "radio paradise") || strings.Contains(label, "radioparadise")
+	if !rpHost && !rpStation {
 		return false, NoChannel
 	}
 	text := label + " " + strings.ToLower(decoded)
 	for _, pair := range []struct {
 		id    int
 		names []string
-	}{{42, []string{"serenity"}}, {945, []string{"kfat"}}, {5, []string{"beyond"}}, {1, []string{"mellow"}}, {2, []string{"rockit", "rock mix", "rock-"}}, {3, []string{"globe", "global", "world", "eclectic"}}, {0, []string{"main mix", "main-mix", "main-"}}} {
+	}{
+		{42, []string{"serenity"}},
+		{945, []string{"kfat"}},
+		{5, []string{"beyond"}},
+		{1, []string{"mellow"}},
+		{2, []string{"rockit", "rock mix", "rock-"}},
+		{3, []string{"globe", "global", "world", "eclectic"}},
+		{0, []string{"main mix", "main-mix", "main-"}},
+	} {
 		for _, name := range pair.names {
 			if strings.Contains(text, name) {
 				return true, pair.id
@@ -57,13 +62,13 @@ func Detect(uri, station string) (detected bool, channel int) {
 		parts := strings.Split(strings.Trim(u.Path, "/"), "/")
 		if len(parts) >= 3 && parts[0] == "audio" && parts[1] == "blocks" {
 			id, err := strconv.Atoi(parts[2])
-			if _, ok := Channels[id]; err == nil && ok {
+			if _, ok := ChannelName(id); err == nil && ok {
 				return true, id
 			}
 		}
 		if q := u.Query().Get("chan"); q != "" {
 			id, err := strconv.Atoi(q)
-			if _, ok := Channels[id]; err == nil && ok {
+			if _, ok := ChannelName(id); err == nil && ok {
 				return true, id
 			}
 		}

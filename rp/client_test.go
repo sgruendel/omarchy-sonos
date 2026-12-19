@@ -2,6 +2,7 @@ package rp
 
 import (
 	"context"
+	"encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -154,11 +155,12 @@ func TestAccountMetadataCommentsAndRating(t *testing.T) {
 
 func TestMixesIncludeAllSupportedChannels(t *testing.T) {
 	mixes := Mixes()
-	if len(mixes) != len(Channels)+1 || mixes[0].ID != -1 {
+	if len(mixes) != len(channels)+1 || mixes[0].ID != NoChannel {
 		t.Fatal("missing automatic selection or supported mixes")
 	}
 	for i, mix := range mixes[1:] {
-		if mix.Name != Channels[mix.ID] || (i > 0 && mix.ID <= mixes[i].ID) {
+		name, ok := ChannelName(mix.ID)
+		if !ok || mix.Name != name || (i > 0 && mix.ID <= mixes[i].ID) {
 			t.Fatalf("mix list drifted from supported channels: %+v", mixes)
 		}
 	}
@@ -196,6 +198,36 @@ func TestLoginPreservesNumericAccountID(t *testing.T) {
 	restored := New(c.SessionPath)
 	if err := restored.Load(); err != nil || restored.Session != c.Session {
 		t.Fatalf("session did not round-trip: %v", err)
+	}
+}
+
+func TestPlaylistPreservesIDsAndRejectsInvalidNumbers(t *testing.T) {
+	srv := httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"song":[
+			{"song_id":"42.9"}, {"song_id":42.9}, {"song_id":0}, {"song_id":-2},
+			{"song_id":"9223372036854775808"}, {},
+			{"song_id":9007199254740993,"listener_rating":"NaN","ratings_num":"4.9"},
+			{"song_id":"9223372036854775807","listener_rating":"+Inf","ratings_num":"9223372036854775808"},
+			{"song_id":42,"listener_rating":"1e999"}
+		]}`))
+	}))
+	c := New("")
+	c.HTTP.Transport = srv.Client().Transport
+	songs, err := c.Playlist(t.Context(), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []int64{9007199254740993, 9223372036854775807, 42}
+	if len(songs) != len(want) {
+		t.Fatalf("unexpected playlist: %+v", songs)
+	}
+	for i, song := range songs {
+		if song.ID != want[i] || song.ListenerRating != 0 || song.RatingsCount != 0 {
+			t.Errorf("song %d = %+v, want ID %d with zero metadata", i, song, want[i])
+		}
+	}
+	if _, err := json.Marshal(songs); err != nil {
+		t.Fatalf("playlist cannot be encoded in a snapshot: %v", err)
 	}
 }
 

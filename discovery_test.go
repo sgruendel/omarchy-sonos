@@ -342,3 +342,21 @@ func TestDiscoverySavesStateOnlyWhenChanged(t *testing.T) {
 		t.Fatalf("changed discovery state not saved: %+v, %v", saved, err)
 	}
 }
+
+func TestDiscoveryCacheFailureKeepsRoomsAndRetries(t *testing.T) {
+	a, _, _, _ := fixture(t)
+	path := a.StatePath
+	a.StatePath = t.TempDir()
+	a.State.Hosts = append(a.State.Hosts, "192.168.1.9")
+	a.Refresh(t.Context(), true)
+	if a.Snapshot.Status != StatusReady || len(a.Snapshot.Rooms) != 1 ||
+		a.Snapshot.Playback.Title != "Track" || !strings.Contains(a.Snapshot.Error, "save speaker state") {
+		t.Fatalf("expected working playback with a cache warning: %+v", a.Snapshot)
+	}
+	a.StatePath = path
+	a.Refresh(t.Context(), true)
+	var saved State
+	if err := storage.Load(path, &saved); err != nil || !slices.Equal(saved.Hosts, a.State.Hosts) || a.Snapshot.Error != "" {
+		t.Fatalf("discovery did not recover: saved=%+v err=%v warning=%q", saved, err, a.Snapshot.Error)
+	}
+}
