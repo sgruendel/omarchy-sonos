@@ -5,9 +5,15 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
+
+// maxStateBytes is far above what the backend saves: a few addresses and
+// preferences, or one RP session.
+const maxStateBytes = 1 << 20
 
 // Save atomically replaces private state. Credentials never appear in snapshots.
 func Save(path string, value any) error {
@@ -39,7 +45,8 @@ func Save(path string, value any) error {
 	return os.Rename(f.Name(), path)
 }
 
-// Load decodes JSON state. Missing files leave value unchanged.
+// Load decodes JSON state. Missing files leave value unchanged. It only reads
+// regular files of a limited size, so nothing at path can hold up the caller.
 func Load(path string, value any) error {
 	return load(path, value, false)
 }
@@ -50,7 +57,8 @@ func LoadPrivate(path string, value any) error {
 }
 
 func load(path string, value any, private bool) error {
-	f, err := os.Open(path)
+	// Without O_NONBLOCK, opening a named pipe waits for a writer.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -58,14 +66,23 @@ func load(path string, value any, private bool) error {
 		return err
 	}
 	defer f.Close()
-	if private {
-		info, err := f.Stat()
-		if err != nil {
-			return err
-		}
-		if info.Mode().Perm()&0077 != 0 {
-			return errors.New("private state file has group or other permissions")
-		}
+	info, err := f.Stat()
+	if err != nil {
+		return err
 	}
-	return json.UnmarshalRead(f, value)
+	if !info.Mode().IsRegular() {
+		return errors.New("state is not a regular file")
+	}
+	if private && info.Mode().Perm()&0077 != 0 {
+		return errors.New("private state file has group or other permissions")
+	}
+	// The file can still grow after Stat, so limit what is read.
+	data, err := io.ReadAll(io.LimitReader(f, maxStateBytes+1))
+	if err != nil {
+		return err
+	}
+	if len(data) > maxStateBytes {
+		return errors.New("state file is too large")
+	}
+	return json.Unmarshal(data, value)
 }
