@@ -15,6 +15,8 @@ import (
 // preferences, or one RP session.
 const maxStateBytes = 1 << 20
 
+var errTooLarge = errors.New("state is too large")
+
 // Save atomically replaces private state. Credentials never appear in snapshots.
 func Save(path string, value any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -23,6 +25,10 @@ func Save(path string, value any) error {
 	data, err := json.Marshal(value, jsontext.WithIndent("  "), json.Deterministic(true))
 	if err != nil {
 		return err
+	}
+	// Load would refuse the file, so keep the previous one.
+	if len(data) > maxStateBytes {
+		return errTooLarge
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".state-*")
 	if err != nil {
@@ -82,7 +88,7 @@ func load(path string, value any, private bool) error {
 		return err
 	}
 	if len(data) > maxStateBytes {
-		return errors.New("state file is too large")
+		return errTooLarge
 	}
 	return json.Unmarshal(data, value)
 }

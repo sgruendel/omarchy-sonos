@@ -50,3 +50,23 @@ func TestLoadRejectsUnsuitableFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveRejectsStateThatLoadWouldRefuse(t *testing.T) {
+	// The JSON string adds two quotes to the text.
+	largest := strings.Repeat("x", maxStateBytes-2)
+	path := filepath.Join(t.TempDir(), "state.json")
+	if err := Save(path, largest); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(path, largest+"x"); err == nil {
+		t.Error("saved state that is too large to load")
+	}
+	var got string
+	if err := Load(path, &got); err != nil || got != largest {
+		t.Fatalf("previous state was lost: %v, %d bytes", err, len(got))
+	}
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("rejected save left files behind: %v, %v", entries, err)
+	}
+}
